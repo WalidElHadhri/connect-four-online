@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: connect-four-online
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js

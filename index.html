@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Four Online</title>
+<style>
+  :root { --bg:#0f172a; --board:#1d4ed8; --hole:#0b1224; --p1:#ef4444; --p2:#facc15; --text:#e2e8f0; --muted:#94a3b8; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font-family:system-ui,sans-serif;
+         display:flex; flex-direction:column; align-items:center; padding:24px 12px; }
+  h1 { margin:0 0 12px; font-size:1.6rem; }
+  .card { background:#1e293b; border-radius:14px; padding:20px; max-width:420px; width:100%; }
+  input, button { font:inherit; padding:10px 14px; border-radius:8px; border:1px solid #334155; }
+  input { background:#0f172a; color:var(--text); width:100%; margin-bottom:10px; }
+  button { background:#3b82f6; color:white; border:none; cursor:pointer; font-weight:600; }
+  button:hover { filter:brightness(1.1); }
+  button.secondary { background:#334155; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  #game { display:none; flex-direction:column; align-items:center; gap:14px; width:100%; }
+  .players { display:flex; gap:16px; align-items:center; font-weight:600; }
+  .pl { display:flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:#1e293b; border:2px solid transparent; }
+  .pl.active { border-color:white; }
+  .dot { width:14px; height:14px; border-radius:50%; }
+  .off { opacity:.45; }
+  #status { min-height:1.5em; font-size:1.1rem; }
+  #board { display:grid; grid-template-columns:repeat(7,1fr); gap:8px; background:var(--board);
+           padding:10px; border-radius:14px; width:min(94vw,480px); }
+  .cell { aspect-ratio:1; border-radius:50%; background:var(--hole); cursor:pointer; transition:background .15s; }
+  .cell.p1 { background:var(--p1); } .cell.p2 { background:var(--p2); }
+  .cell.win { box-shadow:0 0 0 4px white inset; }
+  #board.myturn .col-hover { background:#1e3a8a; }
+  .share { display:flex; gap:8px; width:min(94vw,480px); }
+  .share input { margin:0; font-size:.85rem; }
+  .muted { color:var(--muted); font-size:.9rem; }
+</style>
+</head>
+<body>
+<h1>🔴 Connect Four 🟡</h1>
+
+<div class="card" id="lobby">
+  <input id="name" placeholder="Your name" maxlength="20">
+  <div class="row">
+    <button id="create">Create game</button>
+  </div>
+  <p class="muted" style="text-align:center">or join with a code</p>
+  <div class="row">
+    <input id="code" placeholder="Room code" maxlength="12" style="margin:0">
+    <button id="join" class="secondary">Join</button>
+  </div>
+</div>
+
+<div id="game">
+  <div class="players">
+    <div class="pl" id="pl1"><span class="dot" style="background:var(--p1)"></span><span id="n1">…</span> <span id="s1">0</span></div>
+    <span class="muted">vs</span>
+    <div class="pl" id="pl2"><span class="dot" style="background:var(--p2)"></span><span id="n2">…</span> <span id="s2">0</span></div>
+  </div>
+  <div id="status"></div>
+  <div id="board"></div>
+  <button id="rematch" style="display:none">Rematch</button>
+  <div class="share">
+    <input id="link" readonly>
+    <button id="copy" class="secondary">Copy link</button>
+  </div>
+  <p class="muted">Send this link to your friend.</p>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const id = localStorage.c4id || (localStorage.c4id = crypto.randomUUID());
+$("name").value = localStorage.c4name || "";
+let room = null, you = 0, state = null;
+
+const params = new URLSearchParams(location.search);
+if (params.get("room")) $("code").value = params.get("room");
+
+function getName() {
+  const n = $("name").value.trim() || "Player";
+  localStorage.c4name = n;
+  return n;
+}
+
+$("create").onclick = async () => {
+  const r = await fetch("/new").then((r) => r.json());
+  start(r.room);
+};
+$("join").onclick = () => { const c = $("code").value.trim().toUpperCase(); if (c) start(c); };
+$("code").onkeydown = (e) => { if (e.key === "Enter") $("join").click(); };
+$("copy").onclick = () => { navigator.clipboard.writeText($("link").value); $("copy").textContent = "Copied!"; setTimeout(() => $("copy").textContent = "Copy link", 1500); };
+$("rematch").onclick = () => post("/rematch", {});
+
+// Build board
+for (let r = 0; r < 6; r++) for (let c = 0; c < 7; c++) {
+  const d = document.createElement("div");
+  d.className = "cell"; d.dataset.r = r; d.dataset.c = c;
+  d.onclick = () => post("/move", { col: c });
+  d.onmouseenter = () => document.querySelectorAll(`.cell[data-c="${c}"]`).forEach((x) => x.classList.add("col-hover"));
+  d.onmouseleave = () => document.querySelectorAll(".col-hover").forEach((x) => x.classList.remove("col-hover"));
+  $("board").appendChild(d);
+}
+
+function start(code) {
+  room = code;
+  history.replaceState(null, "", "?room=" + code);
+  $("lobby").style.display = "none";
+  $("game").style.display = "flex";
+  $("link").value = location.origin + "/?room=" + code;
+  const es = new EventSource(`/events?room=${code}&id=${id}&name=${encodeURIComponent(getName())}`);
+  es.addEventListener("hello", (e) => { you = JSON.parse(e.data).you; });
+  es.onmessage = (e) => { state = JSON.parse(e.data); render(); };
+  es.onerror = () => { $("status").textContent = "Reconnecting…"; };
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ room, id, ...body }) });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); flash(e.error); }
+}
+
+let flashTimer;
+function flash(msg) {
+  if (!msg) return;
+  $("status").textContent = msg;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(render, 1200);
+}
+
+function render() {
+  if (!state) return;
+  const s = state;
+  [1, 2].forEach((p) => {
+    const pl = s.players[p - 1];
+    $("n" + p).textContent = pl ? pl.name + (you === p ? " (you)" : "") : "waiting…";
+    $("s" + p).textContent = s.score[p - 1];
+    $("pl" + p).classList.toggle("active", !s.winner && s.turn === p);
+    $("pl" + p).classList.toggle("off", !pl || !pl.online);
+  });
+  const winSet = new Set(s.winLine.map(([r, c]) => r + "," + c));
+  document.querySelectorAll(".cell").forEach((d) => {
+    const v = s.board[d.dataset.r][d.dataset.c];
+    d.className = "cell" + (v ? " p" + v : "") + (winSet.has(d.dataset.r + "," + d.dataset.c) ? " win" : "");
+  });
+  const full = s.players[0] && s.players[1];
+  let msg;
+  if (you === 0) msg = "Room is full — you are spectating";
+  else if (!full) msg = "Waiting for your friend to join…";
+  else if (s.winner === 3) msg = "It's a draw!";
+  else if (s.winner) msg = s.winner === you ? "🎉 You win!" : `${s.players[s.winner - 1].name} wins!`;
+  else msg = s.turn === you ? "Your turn" : `${s.players[s.turn - 1].name}'s turn`;
+  $("status").textContent = msg;
+  $("board").classList.toggle("myturn", full && !s.winner && s.turn === you);
+  $("rematch").style.display = s.winner && you ? "block" : "none";
+}
+</script>
+</body>
+</html>
